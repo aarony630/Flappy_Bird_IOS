@@ -1,0 +1,808 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<!-- iOS Safari: fill the screen edge to edge (notch / Dynamic Island
+     included), no pinch or double-tap zoom while playing. -->
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<meta name="color-scheme" content="light dark" />
+<meta name="theme-color" content="#1f7fd6" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="Flappy Hoops" />
+<link rel="icon" href="data:," />
+<title>Flappy Bird Hoops</title>
+<style>
+  :root {
+    /* Read back in JS so the canvas HUD can dodge the notch. */
+    --sa-top: env(safe-area-inset-top, 0px);
+    --sa-right: env(safe-area-inset-right, 0px);
+    --sa-bottom: env(safe-area-inset-bottom, 0px);
+    --sa-left: env(safe-area-inset-left, 0px);
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    height: 100%;
+    margin: 0;
+    overflow: hidden;
+    overscroll-behavior: none; /* no rubber-band / pull-to-refresh */
+  }
+  body {
+    /* Fixed positioning is what actually stops Safari scrolling the
+       page under the game; dvh tracks the collapsing toolbar. */
+    position: fixed;
+    inset: 0;
+    height: 100vh;
+    height: -webkit-fill-available;
+    height: 100dvh;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+    background: #1f7fd6;
+    color: #ffffff;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none; /* no long-press callout */
+    -webkit-tap-highlight-color: transparent;
+    touch-action: none;
+  }
+  canvas {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+    cursor: pointer;
+  }
+  canvas:focus-visible { outline: 3px solid #ffd60a; outline-offset: -3px; }
+
+  .controls {
+    position: absolute;
+    top: calc(var(--sa-top) + 10px);
+    right: calc(var(--sa-right) + 12px);
+    display: flex;
+    gap: 8px;
+    z-index: 2;
+  }
+  button {
+    font: inherit;
+    font-size: 14px;
+    font-weight: 700;
+    min-height: 44px; /* Apple touch-target minimum */
+    min-width: 44px;
+    padding: 6px 14px;
+    border-radius: 999px;
+    border: none;
+    background: rgba(8, 42, 74, 0.55);
+    color: #ffffff;
+    cursor: pointer;
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
+    touch-action: manipulation;
+  }
+  button:active { background: rgba(8, 42, 74, 0.8); }
+  #pauseBtn { display: none; }
+  body.playing #pauseBtn, body.paused #pauseBtn { display: block; }
+
+  .hint {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: calc(max(var(--sa-bottom), var(--bottom-padding, 0px)) + 12px);
+    z-index: 2;
+    padding: 7px 16px;
+    border-radius: 999px;
+    background: rgba(8, 42, 74, 0.45);
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
+    font-size: 14px;
+    font-weight: 600;
+    white-space: nowrap;
+    pointer-events: none;
+    transition: opacity 0.3s ease;
+  }
+  body.playing .hint { opacity: 0; }
+  .hint .keys { display: none; }
+  .hint kbd {
+    font: inherit;
+    font-size: 12px;
+    padding: 1px 6px;
+    border-radius: 5px;
+    border: 1px solid rgba(255,255,255,0.7);
+    border-bottom-width: 2px;
+  }
+  @media (pointer: fine) {
+    .hint .keys { display: inline; }
+    .hint .touch { display: none; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .hint { transition: none; }
+  }
+</style>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+</head>
+<body>
+  <div id="startup" style="position:absolute;z-index:5;top:35%;left:10%;right:10%;text-align:center;padding:20px;background:#123a5c;border-radius:16px">Flappy Bird Hoops<br><br>Open this page in Safari to play. If this message remains visible, JavaScript or canvas is unavailable in this viewer.</div>
+  <canvas id="game" tabindex="0"
+    aria-label="Flappy Bird Hoops game. Tap, click, or press space to flap through the hoops."></canvas>
+
+  <div class="controls">
+    <button id="pauseBtn" type="button" aria-label="Pause">&#10074;&#10074;</button>
+    <button id="soundBtn" type="button" aria-pressed="true">Sound: on</button>
+  </div>
+  <div class="hint"><span class="touch">Tap to flap &middot; fly through the hoops</span><span class="keys"><kbd>Space</kbd> / click to flap &middot; <kbd>P</kbd> pauses</span></div>
+
+<script>
+(function () {
+  "use strict";
+
+  // ---- Tuning (carried over from the Swift version, revised) ----
+  var GROUND_H = 80;               // gray ground strip
+  var BIRD_R = 12;                 // bird radius
+  var HOOP_W = 44;                 // hoop width
+  var HOOP_OPENING = 170;          // hoop opening height
+  var SCROLL = 160;                // px per second
+  var HOOP_INTERVAL = 2.0;         // seconds between hoops
+  var GRAVITY = 1500;              // px/s^2 (SpriteKit -7.5, scaled to pixels)
+  var FLAP_VY = -470;              // flap impulse, as a velocity
+  var CAN_W = 58, CAN_H = 85;      // trash can, lid included
+
+  var canvas = document.getElementById("game");
+  var ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  var coarsePointer = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+
+  // ---- Logical scene size, fitted to the screen ----
+  // Landscape keeps the original 800x500-ish field; portrait (an iPhone
+  // held normally) gets a tall 430-wide field so the game fills the
+  // screen instead of sitting in a letterboxed strip.
+  var W = 800, H = 500, BIRD_X = W * 0.35;
+  var insetTop = 0, insetLeft = 0; // safe-area insets, in logical px
+
+  function measure() {
+    var vw = window.innerWidth, vh = window.innerHeight;
+    if (window.visualViewport) {
+      vw = window.visualViewport.width;
+      vh = window.visualViewport.height;
+    }
+    vw = Math.max(1, vw || document.documentElement.clientWidth || 430);
+    vh = Math.max(1, vh || document.documentElement.clientHeight || 800);
+    var aspect = vw / vh;
+    if (aspect >= 1) {
+      H = 500;
+      W = Math.round(Math.max(640, Math.min(1200, H * aspect)));
+      BIRD_X = W * 0.35; // left of center for reaction time
+    } else {
+      W = 430;
+      H = Math.round(Math.max(600, Math.min(980, W / aspect)));
+      BIRD_X = W * 0.30;
+    }
+    // Convert the CSS safe-area insets into logical pixels.
+    var cs = getComputedStyle(document.documentElement);
+    var scaleY = H / vh, scaleX = W / vw;
+    insetTop = (parseFloat(cs.getPropertyValue("--sa-top")) || 0) * scaleY;
+    insetLeft = (parseFloat(cs.getPropertyValue("--sa-left")) || 0) * scaleX;
+
+    // Crisp rendering on retina displays, capped for performance.
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  // ---- State ----
+  var state = "ready"; // ready | playing | gameOver
+  var paused = false;
+  var bird = { y: 250, vy: 0, rot: 0, wing: 0 };
+  var hoops = [];      // {x, cy, scored, missed, flash}
+  var cans = [];       // {x}
+  var score = 0, best = 0;
+  try { best = Math.max(0, Number(localStorage.getItem("flappy-hoops-best")) || 0); } catch(e) {}
+  var hoopTimer = 0, canTimer = 0, lastHoopCy = null;
+  var groundOffset = 0, cloudOffset = 0, time = 0;
+  var deathAt = 0, shake = 0, newBest = false;
+
+  var clouds = [];
+  for (var i = 0; i < 7; i++) {
+    clouds.push({ x: Math.random(), y: 0.05 + Math.random() * 0.3, s: 0.6 + Math.random() * 0.9 });
+  }
+
+  measure();
+  bird.y = H / 2;
+
+  // Safari's toolbar collapsing, rotation, and split-screen all resize
+  // the viewport mid-game: rescale positions so nothing jumps.
+  function refit() {
+    var oldW = W, oldH = H;
+    measure();
+    if (oldW === W && oldH === H) return;
+    var sx = W / oldW, sy = H / oldH;
+    bird.y *= sy;
+    for (var a = 0; a < hoops.length; a++) { hoops[a].x *= sx; hoops[a].cy *= sy; }
+    for (var b = 0; b < cans.length; b++) cans[b].x *= sx;
+    if (lastHoopCy !== null) lastHoopCy *= sy;
+  }
+  window.addEventListener("resize", refit);
+  window.addEventListener("orientationchange", function () { setTimeout(refit, 60); });
+  if (window.visualViewport) window.visualViewport.addEventListener("resize", refit);
+
+  // ---- Sound (tiny WebAudio blips, no assets) ----
+  // iOS only lets audio start inside a user gesture, so the context is
+  // created/resumed on the first tap, not at page load.
+  var soundOn = true, audioCtx = null;
+  function unlockAudio() {
+    if (!soundOn) return;
+    try {
+      if (!audioCtx) {
+        var AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        audioCtx = new AC();
+      }
+      if (audioCtx.state !== "running") { var resumed = audioCtx.resume(); if (resumed && resumed.catch) resumed.catch(function () {}); }
+    } catch (e) { /* sound is optional */ }
+  }
+  function beep(freqA, freqB, dur, type, vol) {
+    if (!soundOn) return;
+    unlockAudio();
+    if (!audioCtx) return;
+    try {
+      var t = audioCtx.currentTime;
+      var osc = audioCtx.createOscillator();
+      var gain = audioCtx.createGain();
+      osc.type = type || "sine";
+      osc.frequency.setValueAtTime(freqA, t);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(freqB, 1), t + dur);
+      gain.gain.setValueAtTime(vol || 0.12, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      osc.connect(gain); gain.connect(audioCtx.destination);
+      osc.start(t); osc.stop(t + dur + 0.02);
+    } catch (e) { /* sound is optional */ }
+  }
+
+  var soundBtn = document.getElementById("soundBtn");
+  var pauseBtn = document.getElementById("pauseBtn");
+  function keepButtonTap(e) { e.stopPropagation(); }
+  soundBtn.addEventListener("touchstart", keepButtonTap, { passive: true });
+  pauseBtn.addEventListener("touchstart", keepButtonTap, { passive: true });
+  soundBtn.addEventListener("click", function (e) {
+    e.stopPropagation();
+    soundOn = !soundOn;
+    soundBtn.textContent = soundOn ? "Sound: on" : "Sound: off";
+    soundBtn.setAttribute("aria-pressed", String(soundOn));
+    if (soundOn) unlockAudio();
+  });
+  pauseBtn.addEventListener("click", function (e) {
+    e.stopPropagation();
+    if (state === "playing") setPaused(!paused);
+  });
+
+  function syncUI() {
+    document.body.classList.toggle("playing", state === "playing" && !paused);
+    document.body.classList.toggle("paused", state === "playing" && paused);
+    pauseBtn.setAttribute("aria-label", paused ? "Resume" : "Pause");
+    pauseBtn.innerHTML = paused ? "&#9654;" : "&#10074;&#10074;";
+  }
+  function setPaused(value) {
+    paused = value;
+    syncUI();
+  }
+
+  // ---- Game flow ----
+  function reset() {
+    score = 0;
+    hoops = [];
+    cans = [];
+    hoopTimer = 0;
+    canTimer = 0;
+    lastHoopCy = null;
+    bird.y = H / 2;
+    bird.vy = 0;
+    bird.rot = 0;
+    newBest = false;
+    paused = false;
+  }
+
+  function start() {
+    reset();
+    state = "playing";
+    flap();
+    // First hoop arrives one interval in; first can half an interval
+    // later so cans sit between hoops, never under one.
+    hoopTimer = HOOP_INTERVAL;
+    canTimer = HOOP_INTERVAL * 1.5;
+    syncUI();
+  }
+
+  function flap() {
+    bird.vy = FLAP_VY;
+    bird.wing = 1;
+    beep(520, 880, 0.09, "sine", 0.08);
+  }
+
+  function gameOver() {
+    if (state !== "playing") return;
+    state = "gameOver";
+    deathAt = performance.now();
+    shake = 10;
+    if (score > best) { best = score; newBest = score > 0; try { localStorage.setItem("flappy-hoops-best", String(best)); } catch(e) {} }
+    beep(220, 55, 0.35, "triangle", 0.18);
+    if (navigator.vibrate) navigator.vibrate(60); // Android only; iOS ignores
+    syncUI();
+  }
+
+  function press() {
+    unlockAudio();
+    if (paused) { setPaused(false); return; }
+    if (state === "ready") start();
+    else if (state === "playing") flap();
+    else if (state === "gameOver" && performance.now() - deathAt > 450) {
+      reset();
+      state = "ready";
+      syncUI();
+    }
+  }
+
+  // Touch first (instant, no click delay, no synthetic mouse event after
+  // preventDefault), mouse for desktop, keys for keyboards.
+  if (window.PointerEvent) {
+    canvas.addEventListener("pointerdown", function (e) {
+      if (!e.isPrimary || (e.pointerType === "mouse" && e.button !== 0)) return;
+      e.preventDefault(); press();
+    });
+  } else {
+    canvas.addEventListener("touchstart", function (e) {
+      e.preventDefault(); press();
+    }, { passive: false });
+    canvas.addEventListener("mousedown", function (e) {
+      e.preventDefault(); press();
+    });
+  }
+  window.addEventListener("keydown", function (e) {
+    if (e.repeat) return;
+    var k = e.key;
+    if (k === " " || k === "ArrowUp" || k === "w" || k === "W") {
+      e.preventDefault();
+      press();
+    } else if (k === "p" || k === "P" || k === "Escape") {
+      if (state === "playing") setPaused(!paused);
+    } else if (k === "Enter" && state !== "playing") {
+      press();
+    }
+  });
+
+  // Keep Safari from scrolling, zooming, or long-pressing the game away.
+  document.addEventListener("touchmove", function (e) { e.preventDefault(); }, { passive: false });
+  document.addEventListener("gesturestart", function (e) { e.preventDefault(); });
+  document.addEventListener("dblclick", function (e) { e.preventDefault(); });
+  document.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+
+  // Switching apps or locking the phone pauses instead of killing the run.
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden && state === "playing" && !paused) setPaused(true);
+  });
+  window.addEventListener("pagehide", function () {
+    if (state === "playing" && !paused) setPaused(true);
+  });
+
+  // ---- Spawning ----
+  function spawnHoop() {
+    var margin = HOOP_OPENING / 2 + 26;
+    var minY = margin + insetTop;
+    var maxY = H - GROUND_H - margin;
+    var cy = minY + Math.random() * (maxY - minY);
+    // On a tall phone screen, cap how far each hoop can jump from the
+    // last so back-to-back extremes stay reachable in one interval.
+    if (lastHoopCy !== null) {
+      cy = Math.max(lastHoopCy - 330, Math.min(lastHoopCy + 330, cy));
+      cy = Math.max(minY, Math.min(maxY, cy));
+    }
+    lastHoopCy = cy;
+    hoops.push({ x: W + HOOP_W, cy: cy, scored: false, missed: false, flash: 0 });
+  }
+  function spawnCan() {
+    cans.push({ x: W + CAN_W });
+  }
+
+  // ---- Update ----
+  function update(dt) {
+    time += dt;
+    cloudOffset = (cloudOffset + dt * 14) % (W + 240);
+    bird.wing = Math.max(0, bird.wing - dt * 5);
+
+    if (state === "ready") {
+      bird.y = H / 2 + Math.sin(time * 3.2) * 9;
+      bird.rot = Math.sin(time * 3.2 + 0.6) * 0.08;
+      groundOffset = (groundOffset + SCROLL * 0.35 * dt) % 48;
+      return;
+    }
+    if (state !== "playing" || paused) return;
+
+    // Bird physics
+    bird.vy += GRAVITY * dt;
+    bird.y += bird.vy * dt;
+    var targetRot = bird.vy < 0 ? -0.35 : Math.min(1.15, bird.vy / 620);
+    bird.rot += (targetRot - bird.rot) * Math.min(1, dt * 12);
+
+    if (bird.y - BIRD_R < 0) { bird.y = BIRD_R; bird.vy = Math.max(bird.vy, 0); }
+    if (bird.y + BIRD_R >= H - GROUND_H) {
+      bird.y = H - GROUND_H - BIRD_R;
+      gameOver();
+      return;
+    }
+
+    // Spawning
+    hoopTimer -= dt;
+    if (hoopTimer <= 0) { spawnHoop(); hoopTimer += HOOP_INTERVAL; }
+    canTimer -= dt;
+    if (canTimer <= 0) { spawnCan(); canTimer += HOOP_INTERVAL * 2; }
+
+    groundOffset = (groundOffset + SCROLL * dt) % 48;
+
+    // Hoops
+    var rx = HOOP_W / 2, ry = HOOP_OPENING / 2;
+    for (var i = hoops.length - 1; i >= 0; i--) {
+      var hoop = hoops[i];
+      var prevX = hoop.x;
+      hoop.x -= SCROLL * dt;
+      hoop.flash = Math.max(0, hoop.flash - dt * 3);
+
+      // Scored the moment the hoop plane crosses the bird inside the opening.
+      if (!hoop.scored && !hoop.missed && prevX > BIRD_X && hoop.x <= BIRD_X) {
+        if (Math.abs(bird.y - hoop.cy) < ry - 4) {
+          hoop.scored = true;
+          hoop.flash = 1;
+          score += 1;
+          beep(880, 1320, 0.14, "sine", 0.12);
+        } else {
+          hoop.missed = true;
+        }
+      }
+
+      // Rim-only collision: only the top and bottom of the ring are solid,
+      // so the middle is cleanly passable (the original whole-ring body
+      // killed the bird on approach).
+      var rimR = 8;
+      var dx = BIRD_X - hoop.x;
+      var dyTop = bird.y - (hoop.cy - ry);
+      var dyBot = bird.y - (hoop.cy + ry);
+      var hitDist = BIRD_R + rimR - 2;
+      if ((dx * dx + dyTop * dyTop < hitDist * hitDist) ||
+          (dx * dx + dyBot * dyBot < hitDist * hitDist)) {
+        gameOver();
+        return;
+      }
+      // Catch a fast clip through the rim plane between frames.
+      if (Math.abs(dx) < rx && Math.abs(Math.abs(bird.y - hoop.cy) - ry) < BIRD_R - 3) {
+        gameOver();
+        return;
+      }
+
+      if (hoop.x < -HOOP_W - 10) hoops.splice(i, 1);
+    }
+
+    // Trash cans
+    for (var j = cans.length - 1; j >= 0; j--) {
+      var can = cans[j];
+      can.x -= SCROLL * dt;
+      var canTop = H - GROUND_H - CAN_H;
+      var nearX = Math.max(can.x - CAN_W / 2, Math.min(BIRD_X, can.x + CAN_W / 2));
+      var nearY = Math.max(canTop, Math.min(bird.y, H - GROUND_H));
+      var ddx = BIRD_X - nearX, ddy = bird.y - nearY;
+      if (ddx * ddx + ddy * ddy < (BIRD_R - 1) * (BIRD_R - 1)) {
+        gameOver();
+        return;
+      }
+      if (can.x < -CAN_W - 10) cans.splice(j, 1);
+    }
+  }
+
+  // ---- Drawing ----
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function drawSky() {
+    var g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, "#1f7fd6");
+    g.addColorStop(0.55, "#4db2f0");
+    g.addColorStop(1, "#aee2fb");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+
+    // Sun (lower in portrait, clear of the pause/sound buttons)
+    var sunY = (W < 520 ? 132 : 74) + insetTop;
+    ctx.fillStyle = "rgba(255, 236, 150, 0.30)";
+    ctx.beginPath(); ctx.arc(W - 92, sunY, 50, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "rgba(255, 236, 150, 0.95)";
+    ctx.beginPath(); ctx.arc(W - 92, sunY, 34, 0, Math.PI * 2); ctx.fill();
+
+    // Clouds
+    ctx.fillStyle = "rgba(255,255,255,0.92)";
+    for (var i = 0; i < clouds.length; i++) {
+      var c = clouds[i];
+      var cx = ((c.x * (W + 240) - cloudOffset) % (W + 240) + W + 240) % (W + 240) - 120;
+      var cy = c.y * H;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 22 * c.s, 0, Math.PI * 2);
+      ctx.arc(cx + 24 * c.s, cy + 4 * c.s, 17 * c.s, 0, Math.PI * 2);
+      ctx.arc(cx - 24 * c.s, cy + 5 * c.s, 15 * c.s, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Distant hills
+    ctx.fillStyle = "rgba(46, 140, 90, 0.35)";
+    ctx.beginPath();
+    ctx.moveTo(0, H - GROUND_H);
+    for (var x = 0; x <= W; x += 20) {
+      ctx.lineTo(x, H - GROUND_H - 34 - Math.sin((x + groundOffset * 0.4) / 130) * 22);
+    }
+    ctx.lineTo(W, H - GROUND_H);
+    ctx.closePath(); ctx.fill();
+  }
+
+  function drawGround() {
+    var top = H - GROUND_H;
+    ctx.fillStyle = "#8a8f98";
+    ctx.fillRect(0, top, W, GROUND_H);
+    ctx.fillStyle = "#6e727b";
+    ctx.fillRect(0, top, W, 10);
+    ctx.fillStyle = "#3fae5a";
+    ctx.fillRect(0, top, W, 6);
+    // Scrolling pavement seams
+    ctx.fillStyle = "rgba(0,0,0,0.16)";
+    for (var x = -groundOffset; x < W; x += 48) {
+      ctx.fillRect(x, top + 16, 4, GROUND_H - 22);
+    }
+  }
+
+  function drawCan(can) {
+    var base = H - GROUND_H;
+    var x = can.x - CAN_W / 2;
+    var bodyH = CAN_H - 10;
+    var y = base - bodyH;
+    // Body (slightly tapered)
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + CAN_W, y);
+    ctx.lineTo(x + CAN_W - 5, base);
+    ctx.lineTo(x + 5, base);
+    ctx.closePath();
+    ctx.fillStyle = "#9aa0a8";
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "#2b2e33";
+    ctx.stroke();
+    // Ribs
+    ctx.strokeStyle = "rgba(43,46,51,0.55)";
+    ctx.lineWidth = 3;
+    for (var i = 1; i < 6; i++) {
+      var rx2 = x + (CAN_W / 6) * i;
+      ctx.beginPath();
+      ctx.moveTo(rx2, y + 5);
+      ctx.lineTo(rx2 + (i < 3 ? 2 : -2), base - 4);
+      ctx.stroke();
+    }
+    // Lid + handle
+    ctx.fillStyle = "#22252a";
+    roundRect(x - 3, y - 11, CAN_W + 6, 12, 4); ctx.fill();
+    ctx.strokeStyle = "#22252a";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(can.x, y - 11, 9, Math.PI, 0);
+    ctx.stroke();
+  }
+
+  function hoopArc(hoop, front) {
+    // Back half of the ring drawn behind the bird, front half in front,
+    // so the bird visibly threads through the hoop.
+    var rx = HOOP_W / 2, ry = HOOP_OPENING / 2;
+    var alpha = hoop.missed ? 0.35 : 1;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.lineCap = "round";
+    // Outline pass, then gold pass, then a bright core.
+    var passes = [
+      { w: 15, c: "#8a5a00" },
+      { w: 11, c: hoop.flash > 0 ? "#ffe95e" : "#ffcf1f" },
+      { w: 4,  c: "rgba(255,255,255,0.75)" }
+    ];
+    for (var p = 0; p < passes.length; p++) {
+      ctx.beginPath();
+      ctx.lineWidth = passes[p].w;
+      ctx.strokeStyle = passes[p].c;
+      if (front) ctx.ellipse(hoop.x, hoop.cy, rx, ry, 0, -Math.PI / 2, Math.PI / 2);
+      else ctx.ellipse(hoop.x, hoop.cy, rx, ry, 0, Math.PI / 2, Math.PI * 1.5);
+      ctx.stroke();
+    }
+    // Rim caps at top and bottom (the solid parts)
+    if (front) {
+      ctx.fillStyle = "#e8a90c";
+      ctx.strokeStyle = "#8a5a00";
+      ctx.lineWidth = 2;
+      var caps = [hoop.cy - ry, hoop.cy + ry];
+      for (var i = 0; i < caps.length; i++) {
+        ctx.beginPath();
+        ctx.arc(hoop.x, caps[i], 8, 0, Math.PI * 2);
+        ctx.fill(); ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawBird() {
+    ctx.save();
+    ctx.translate(BIRD_X, bird.y);
+    ctx.rotate(bird.rot);
+    // Tail
+    ctx.fillStyle = "#f5a623";
+    ctx.beginPath();
+    ctx.moveTo(-11, 2); ctx.lineTo(-21, -3); ctx.lineTo(-19, 7); ctx.closePath(); ctx.fill();
+    // Body
+    ctx.beginPath();
+    ctx.arc(0, 0, BIRD_R + 2, 0, Math.PI * 2);
+    ctx.fillStyle = "#ffd60a";
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "#1c1c1e";
+    ctx.stroke();
+    // Belly
+    ctx.beginPath();
+    ctx.ellipse(2, 6, 8, 5.5, 0, 0, Math.PI * 2);
+    ctx.fillStyle = "#fff3b0";
+    ctx.fill();
+    // Wing (flaps on press, glides otherwise)
+    var wingLift = bird.wing > 0 ? Math.sin(bird.wing * Math.PI) * 7 : Math.sin(time * 6) * 1.5;
+    ctx.beginPath();
+    ctx.ellipse(-3, 2 - wingLift * 0.4, 8.5, 5, -0.5 - wingLift * 0.06, 0, Math.PI * 2);
+    ctx.fillStyle = "#ffb703";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(28,28,30,0.6)";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    // Beak
+    ctx.beginPath();
+    ctx.moveTo(11, -2); ctx.lineTo(21, 1); ctx.lineTo(11, 5); ctx.closePath();
+    ctx.fillStyle = "#fb8500";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(28,28,30,0.6)";
+    ctx.stroke();
+    // Eye
+    ctx.beginPath(); ctx.arc(6, -5, 4.6, 0, Math.PI * 2);
+    ctx.fillStyle = "#ffffff"; ctx.fill();
+    ctx.beginPath(); ctx.arc(7.6, -5, 2.3, 0, Math.PI * 2);
+    ctx.fillStyle = "#1c1c1e"; ctx.fill();
+    ctx.restore();
+  }
+
+  function drawText(text, x, y, size, fill, align, plain) {
+    ctx.font = "800 " + size + "px -apple-system, system-ui, sans-serif";
+    ctx.textAlign = align || "center";
+    ctx.textBaseline = "middle";
+    if (!plain) {
+      ctx.lineWidth = Math.max(3, size / 7);
+      ctx.strokeStyle = "rgba(8, 42, 74, 0.85)";
+      ctx.strokeText(text, x, y);
+    }
+    ctx.fillStyle = fill || "#ffffff";
+    ctx.fillText(text, x, y);
+  }
+
+  function drawHUD() {
+    if (state !== "ready") {
+      // Left of center in portrait so the score clears the buttons.
+      drawText(String(score), W < 520 ? W * 0.40 : W / 2, 52 + insetTop, 52, "#ffffff");
+    }
+    if (best > 0) {
+      drawText("Best " + best, 18 + insetLeft, 32 + insetTop, 19, "#ffe95e", "left");
+    }
+  }
+
+  function drawOverlay() {
+    var narrow = W < 520;
+    if (state === "ready") {
+      var titleY = Math.max(96 + insetTop, H * 0.17);
+      drawText("Flappy Bird Hoops", W / 2, titleY, narrow ? 36 : 44, "#ffffff");
+      drawText(narrow ? "Fly through the hoops." : "Fly through the hoops. Dodge the rims and trash cans.",
+        W / 2, titleY + 40, 18, "#eaf6ff");
+      if (narrow) drawText("Dodge the rims and trash cans.", W / 2, titleY + 66, 18, "#eaf6ff");
+      var pulse = 1 + Math.sin(time * 4) * 0.04;
+      var pillW = Math.min(300, W - 48);
+      ctx.save();
+      ctx.translate(W / 2, H - GROUND_H - 64);
+      ctx.scale(pulse, pulse);
+      ctx.fillStyle = "rgba(8, 42, 74, 0.78)";
+      roundRect(-pillW / 2, -27, pillW, 54, 27); ctx.fill();
+      drawText(coarsePointer ? "Tap to start" : "Tap or press Space to start",
+        0, 1, narrow ? 20 : 21, "#ffd60a");
+      ctx.restore();
+    } else if (state === "gameOver") {
+      var cardW = Math.min(380, W - 32), cardH = 236;
+      var cardX = W / 2 - cardW / 2, cardY = H / 2 - cardH / 2;
+      ctx.fillStyle = "rgba(6, 30, 54, 0.45)";
+      ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = "rgba(255,255,255,0.96)";
+      roundRect(cardX, cardY, cardW, cardH, 22); ctx.fill();
+      ctx.strokeStyle = "rgba(8,42,74,0.25)";
+      ctx.lineWidth = 2;
+      roundRect(cardX, cardY, cardW, cardH, 22); ctx.stroke();
+      drawText("Game Over", W / 2, cardY + 44, 40, "#123a5c", "center", true);
+      ctx.font = "700 22px -apple-system, system-ui, sans-serif";
+      ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillStyle = "#33536e";
+      ctx.fillText("Score  " + score + "      Best  " + best, W / 2, cardY + 94);
+      if (newBest) {
+        ctx.fillStyle = "#e8a90c";
+        ctx.font = "800 20px -apple-system, system-ui, sans-serif";
+        ctx.fillText("New best!", W / 2, cardY + 130);
+      }
+      var pulse2 = 1 + Math.sin(time * 4) * 0.04;
+      var btnW = Math.min(300, cardW - 40);
+      ctx.save();
+      ctx.translate(W / 2, cardY + cardH - 56);
+      ctx.scale(pulse2, pulse2);
+      ctx.fillStyle = "#1f7fd6";
+      roundRect(-btnW / 2, -26, btnW, 52, 26); ctx.fill();
+      drawText("Tap to play again", 0, 1, 21, "#ffffff", "center", true);
+      ctx.restore();
+    }
+    if (paused && state === "playing") {
+      ctx.fillStyle = "rgba(6, 30, 54, 0.45)";
+      ctx.fillRect(0, 0, W, H);
+      drawText("Paused", W / 2, H / 2 - 16, 42, "#ffffff");
+      drawText(coarsePointer ? "Tap to resume" : "Press P or tap to resume",
+        W / 2, H / 2 + 26, 19, "#eaf6ff");
+    }
+  }
+
+  function draw() {
+    ctx.save();
+    if (shake > 0.2) {
+      ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
+      shake *= 0.86;
+    }
+    drawSky();
+    drawGround();
+    var i;
+    for (i = 0; i < cans.length; i++) drawCan(cans[i]);
+    for (i = 0; i < hoops.length; i++) hoopArc(hoops[i], false);
+    drawBird();
+    for (i = 0; i < hoops.length; i++) hoopArc(hoops[i], true);
+    ctx.restore();
+    drawHUD();
+    drawOverlay();
+  }
+
+  // ---- Main loop ----
+  var last = performance.now();
+  function frame(now) {
+    var dt = Math.max(0, Math.min((now - last) / 1000, 1 / 30));
+    last = now;
+    if (!paused) update(dt);
+    else time += dt;
+    draw();
+    requestAnimationFrame(frame);
+  }
+  syncUI();
+  draw();
+  document.getElementById("startup").style.display = "none";
+  requestAnimationFrame(frame);
+})();
+</script>
+<div id="offlineStatus" role="status" style="position:absolute;bottom:calc(env(safe-area-inset-bottom, 0px) + 48px);left:50%;transform:translateX(-50%);background:#103a5c;color:white;padding:6px 12px;border-radius:12px;font-size:12px;z-index:3;pointer-events:none">Preparing offline play…</div>
+<script>
+(function(){
+ var status = document.getElementById('offlineStatus');
+ function show(message){status.textContent=message;}
+ if (!window.isSecureContext || !('serviceWorker' in navigator)) {show('HTTPS required for offline installation');return;}
+ navigator.serviceWorker.register('./sw.js').then(function(){return navigator.serviceWorker.ready;}).then(function(){show('Offline ready');setTimeout(function(){status.hidden=true;},3500);}).catch(function(){show('Offline setup failed — reload online');});
+})();
+</script>
+</body>
+</html>
